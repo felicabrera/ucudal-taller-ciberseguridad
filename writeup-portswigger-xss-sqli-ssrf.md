@@ -793,42 +793,64 @@ Por qué funciona: el filtro valida que la URL sea local, y lo es. Lo que no con
 
 > Este lab reemplaza a "Blind SSRF with out-of-band detection", que necesita Burp Collaborator (solo está en Burp Suite Professional).
 
-* URL del lab: https://portswigger.net/web-security/ssrf/lab-ssrf-with-whitelist-filter
-* Instancia usada: https://0a8400b704bc11748266a61700620074.web-security-academy.net
-* Objetivo: llegar a `http://localhost/admin` y borrar a `carlos`, pasando por arriba de una lista blanca de hosts.
+* **URL del lab:** https://portswigger.net/web-security/ssrf/lab-ssrf-with-whitelist-filter
+* **Instancia usada:** https://0a8400b704bc11748266a61700620074.web-security-academy.net
+* **Objetivo:** llegar a `http://localhost/admin` y borrar a `carlos`, pasando por arriba de una lista blanca de hosts.
+
+### Idea general
+
+El servidor acepta en `stockApi` cualquier URL, siempre que su host sea `stock.weliketoshop.net`. Para llegar a `localhost` hay que armar una URL que **dos partes del servidor lean distinto**:
+
+* el **filtro**, que valida la URL, tiene que ver como host `stock.weliketoshop.net`;
+* el **cliente HTTP**, que hace la petición, tiene que conectarse a `localhost`.
+
+Para lograrlo uso dos piezas de la sintaxis de una URL:
+
+* **`@`**: en `http://usuario@host/`, lo que está antes de `@` son credenciales y el host es lo que viene después. Así, en `http://localhost@stock.weliketoshop.net/` el host "oficial" sigue siendo `stock.weliketoshop.net`.
+* **`#`**: marca el inicio del fragmento. Si un parser encuentra `#` antes del `@`, corta ahí la parte del host y toma `localhost` como host.
+
+La trampa está en hacer que el `#` **no exista** para el filtro y **sí exista** para el cliente HTTP. Eso se consigue codificándolo.
+
+### Cómo cambio `stockApi`
+
+Es el mismo método del lab 11. En la página de un producto, hago clic derecho sobre el desplegable de tiendas > **Inspeccionar**, doble clic sobre el atributo `value` de la primera `<option>` y escribo la URL. Después presiono **Check stock**.
+
+Hay que tener en cuenta que el navegador codifica el valor al enviar el formulario. Por ejemplo, `%` pasa a ser `%25` y `#` pasa a ser `%23`. El servidor deshace esa codificación al leer el formulario, así que recibe exactamente lo que escribí en `value`. En el resto de la sección indico siempre las dos cosas: lo que escribo y lo que viaja en el body.
 
 ### Paso a paso
 
-1. Lanzo el lab desde la URL del lab con **ACCESS THE LAB**.
+**1. Lanzar el lab.**
 
 ![Página del lab][lab15-01-descripcion]
 
-2. En la página de un producto pongo `value` = `http://127.0.0.1/` y presiono **Check stock**. Falla, y la respuesta real lo explica: 400 `"External stock check host must be stock.weliketoshop.net"`. Solo acepta ese host.
+**2. Confirmar la lista blanca.** Abro un producto, cambio `value` por `http://127.0.0.1/` y presiono **Check stock**. La respuesta es 400 `External stock check host must be stock.weliketoshop.net`. Solo acepta ese host.
 
 URL: `https://0a8400b704bc11748266a61700620074.web-security-academy.net/product?productId=1`
 
 ![Host no permitido][lab15-02-host-no-permitido]
 
-3. La idea es armar una URL que el filtro lea con host `stock.weliketoshop.net`, pero que el cliente HTTP mande a `localhost`. Pruebo variantes (respuestas reales, vistas en Burp o en la pestaña **Network**):
+**3. Probar cómo lee el filtro la URL.** Voy cambiando `value` y miro la respuesta real en DevTools > **Network** (petición `POST /product/stock`):
 
-| `stockApi` (como viaja en el body) | Respuesta | Conclusión |
-| --- | --- | --- |
-| `http://127.0.0.1/` | 400 host must be stock.weliketoshop.net | Hay lista blanca |
-| `http://username@stock.weliketoshop.net/` | 500 | Pasa el filtro: acepta usuario antes de `@` |
-| `http://localhost#@stock.weliketoshop.net/` | 400 | El `#` sin codificar no sirve |
-| `http://localhost%2523@stock.weliketoshop.net/` | **200** | El `#` doble codificado sí |
+| Escribo en `value` | Viaja en el body | Respuesta | Qué me dice |
+| --- | --- | --- | --- |
+| `http://127.0.0.1/` | `http%3A%2F%2F127.0.0.1%2F` | 400 host must be stock.weliketoshop.net | Hay lista blanca |
+| `http://username@stock.weliketoshop.net/` | (igual, codificado) | 500 | El filtro acepta credenciales antes de `@`: la URL pasa |
+| `http://localhost#@stock.weliketoshop.net/` | `...localhost%23@...` | 400 | El servidor recibe un `#` real. El filtro lo ve, toma `localhost` como host y rechaza |
+| `http://localhost%23@stock.weliketoshop.net/` | `...localhost%2523@...` | **200** | El servidor recibe `%23`. El filtro no lo toma como `#`, ve host `stock.weliketoshop.net` y deja pasar |
 
-4. En DevTools pongo el `value` (el navegador convierte `%23` en `%2523` al enviar):
+La última fila es la clave. El `#` llega "escondido" como `%23`, así que el filtro no lo ve. El cliente HTTP lo decodifica antes de conectarse, y para él la URL sí tiene un `#` antes del `@`: se conecta a `localhost`.
+
+**4. Llegar al panel admin.** Agrego el puerto 80 de forma explícita, para que el host que queda al cortar en el `#` sea `localhost:80` sin ambigüedad, y la ruta `/admin` al final. Escribo en `value`:
 
 ```
 http://localhost:80%23@stock.weliketoshop.net/admin
 ```
 
-Presiono **Check stock** y aparece el panel admin.
+En el body viaja como `http://localhost:80%2523@stock.weliketoshop.net/admin` (codificado). Presiono **Check stock** y debajo del botón aparece el panel admin con los usuarios y sus enlaces **Delete**.
 
 ![Panel admin a través del fragmento][lab15-03-admin-via-fragmento]
 
-5. Para borrar a carlos, `value`:
+**5. Borrar a carlos.** El enlace **Delete** del panel apunta a `/admin/delete?username=carlos`. Igual que en el lab 11, no sirve hacerle clic desde mi navegador: la petición tiene que salir del servidor. Escribo en `value`:
 
 ```
 http://localhost:80%23@stock.weliketoshop.net/admin/delete?username=carlos
@@ -838,7 +860,7 @@ Presiono **Check stock** y el lab queda resuelto.
 
 ![Lab resuelto][lab15-04-resuelto]
 
-Por qué funciona: el **filtro** decodifica una vez, ve `localhost:80%23` como usuario (lo que va antes de `@`) y `stock.weliketoshop.net` como host, y lo deja pasar. El **cliente HTTP** decodifica de nuevo, `%23` pasa a ser `#`, y todo lo que sigue a `#` es un fragmento que no se envía. La petición termina en `http://localhost:80/admin`.
+**Por qué funciona:** el servidor decodifica la URL una vez al leer el formulario. El filtro trabaja sobre ese resultado, `http://localhost:80%23@stock.weliketoshop.net/admin`: como `%23` no es un `#`, toma `localhost:80%23` como credenciales y `stock.weliketoshop.net` como host, y lo aprueba. El cliente HTTP decodifica una segunda vez: `%23` se convierte en `#`, corta el host ahí y se conecta a `localhost:80`. La ruta `/admin/...` igual llega al servidor, como muestran las capturas. PortSwigger no documenta el parser interno del lab, así que lo comprobable es el resultado: la validación y la conexión se hacen sobre **dos lecturas distintas de la misma URL**. La corrección es validar y conectarse usando la misma URL ya parseada, y comparar el host resultante contra la lista blanca.
 
 ---
 
