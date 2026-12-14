@@ -806,10 +806,10 @@ El servidor acepta en `stockApi` cualquier URL, siempre que su host sea `stock.w
 
 Para lograrlo uso dos piezas de la sintaxis de una URL:
 
-* **`@`**: en `http://usuario@host/`, lo que está antes de `@` son credenciales y el host es lo que viene después. Así, en `http://localhost@stock.weliketoshop.net/` el host "oficial" sigue siendo `stock.weliketoshop.net`.
-* **`#`**: marca el inicio del fragmento. Si un parser encuentra `#` antes del `@`, corta ahí la parte del host y toma `localhost` como host.
+* **`@`**: una URL puede llevar credenciales antes del host, con la forma `http://usuario:contraseña@host/`. Todo lo que está antes de `@` son credenciales y el host es lo que viene después.
+* **`#`**: marca el inicio del fragmento. Si un parser encuentra `#` antes del `@`, corta ahí y toma como host lo que está antes del `#`.
 
-La trampa está en hacer que el `#` **no exista** para el filtro y **sí exista** para el cliente HTTP. Eso se consigue codificándolo.
+La trampa está en que el `#` **no exista** para el filtro y **sí exista** para el cliente HTTP. Eso se consigue codificándolo dos veces: `#` > `%23` > `%2523`.
 
 ### Cómo cambio `stockApi`
 
@@ -840,13 +840,20 @@ URL: `https://0a8400b704bc11748266a61700620074.web-security-academy.net/product?
 
 La última fila es la clave. El `#` llega "escondido" como `%23`, así que el filtro no lo ve. El cliente HTTP lo decodifica antes de conectarse, y para él la URL sí tiene un `#` antes del `@`: se conecta a `localhost`.
 
-**4. Llegar al panel admin.** Agrego el puerto 80 de forma explícita, para que el host que queda al cortar en el `#` sea `localhost:80` sin ambigüedad, y la ruta `/admin` al final. Escribo en `value`:
+**4. Llegar al panel admin.** Agrego el puerto 80 y la ruta `/admin`. En el body pongo:
 
-```
-http://localhost:80%23@stock.weliketoshop.net/admin
-```
+    stockApi=http://localhost:80%2523@stock.weliketoshop.net/admin
 
-En el body viaja como `http://localhost:80%2523@stock.weliketoshop.net/admin` (codificado). Presiono **Check stock** y debajo del botón aparece el panel admin con los usuarios y sus enlaces **Delete**.
+Cada parte del servidor lo lee distinto:
+
+| Quién lo lee | Qué ve | Resultado |
+| --- | --- | --- |
+| Filtro | `http://localhost:80%23@stock.weliketoshop.net/admin`. `%23` no es un `#`, así que `localhost:80%23` son credenciales: usuario `localhost`, contraseña `80%23`. Host: `stock.weliketoshop.net` | Aprueba la URL |
+| Cliente HTTP | Decodifica `%23` a `#`: `http://localhost:80#@stock.weliketoshop.net/admin`. Corta en el `#`: host `localhost`, puerto `80` | Se conecta a `localhost:80` |
+
+El `:80` muestra bien el truco: para el filtro separa usuario y contraseña, y para el cliente HTTP separa host y puerto.
+
+Presiono **Check stock** y debajo del botón aparece el panel admin con los usuarios y sus enlaces **Delete**.
 
 ![Panel admin a través del fragmento][lab15-03-admin-via-fragmento]
 
